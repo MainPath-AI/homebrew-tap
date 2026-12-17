@@ -6,6 +6,7 @@ Switch an existing tap to the new repository and keep the installed CLI:
 
 ```sh
 brew tap --custom-remote mainpath-ai/tap https://github.com/MainPath-AI/mainpath-cli.git
+brew trust --formula mainpath-ai/tap/mainpath
 brew update
 brew upgrade mainpath
 ```
