@@ -1,0 +1,87 @@
+name: Publish MainPath Homebrew formula
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '18 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mainpath-homebrew-formula
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.formula.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: formula
+        name: Read the latest MainPath release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/update_formula.py
+          if git diff --quiet -- Formula/mainpath.rb; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mainpath-formula
+          path: Formula/mainpath.rb
+          retention-days: 7
+
+  verify:
+    needs: prepare
+    if: needs.prepare.outputs.changed == 'true' || github.event_name != 'schedule'
+    runs-on: macos-15-intel
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mainpath-formula
+          path: Formula
+      - name: Check both downloads and install the proposed formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(awk -F '"' '/^  version / { print $2 }' Formula/mainpath.rb)
+          python3 scripts/update_formula.py --tag "v$version" --verify-downloads
+          git add Formula/mainpath.rb
+          if ! git diff --staged --quiet; then
+            git -c user.name='CI' -c user.email='ci@mainpath.ai' commit -m 'Stage candidate formula'
+          fi
+          brew tap mainpath-ai/tap "file://$GITHUB_WORKSPACE"
+          brew trust --formula mainpath-ai/tap/mainpath
+          brew install mainpath
+          brew test mainpath
+          mainpath --version
+          mp --version
+          mainpath agent install
+          python3 -c 'import json; from pathlib import Path; config=json.loads((Path.home()/".cursor/mcp.json").read_text()); server=config["mcpServers"]["mainpath"]; assert server["command"].endswith("/opt/mainpath/bin/mainpath"), server; assert server["args"]==["mcp", "serve"]'
+
+  publish:
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mainpath-formula
+          path: Formula
+      - name: Commit the tested formula
+        run: |
+          git add Formula/mainpath.rb
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Update MainPath to the latest stable release'
+          git push origin HEAD:main
